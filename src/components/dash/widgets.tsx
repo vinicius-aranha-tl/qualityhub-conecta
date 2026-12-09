@@ -119,7 +119,7 @@ export function WidgetBody({ type, d, product, periodLabel }: { type: string; d:
       // Na visão geral, a taxa de cada projeto (só os que têm esta frente configurada) complementa a taxa geral.
       const perProject = d.projects.length > 1 ? d.projects.filter((p) => p.sources[product].executions.url).map((p) => {
         const s = summarize(d.inPeriod.filter((e) => e.triggerId.startsWith(`${p.project.id}-`)));
-        const text = p.sources[product].executions.mode !== "github" ? "sem dados" : s.rate == null ? "sem execuções no período" : fmtPct(s.rate);
+        const text = ["unavailable", "error"].includes(p.sources[product].executions.mode) ? "sem dados" : s.rate == null ? "sem execuções no período" : fmtPct(s.rate);
         return { id: p.project.id, name: p.project.name, text, rate: s.rate };
       }).sort((a, b) => a.name.localeCompare(b.name, "pt-BR")) : [];
       return (
@@ -142,7 +142,7 @@ export function WidgetBody({ type, d, product, periodLabel }: { type: string; d:
       );
     }
     case "summary_cards": {
-      if (!d.projects.some((p) => p.sources[product].executions.mode === "github")) {
+      if (!d.projects.some((p) => ["github", "mongodb"].includes(p.sources[product].executions.mode))) {
         return <EmptyState>Sem dados de execução disponíveis para esta fonte.</EmptyState>;
       }
       const s = summarize(d.inPeriod);
@@ -262,8 +262,8 @@ export function WidgetBody({ type, d, product, periodLabel }: { type: string; d:
         return {
           project: p.project.name,
           rate: s.rate == null ? -1 : Math.round(s.rate * 100) / 100,
-          failed: p.sources[product].executions.mode === "github" ? s.failed : null,
-          flaky: p.sources[product].executions.mode === "github" && !flakyUnavailable ? new Set(flaky.rows.map(row => `${row.dataSource}|${row.title}`)).size : null,
+          failed: ["github", "mongodb"].includes(p.sources[product].executions.mode) ? s.failed : null,
+          flaky: ["github", "mongodb"].includes(p.sources[product].executions.mode) && !flakyUnavailable ? new Set(flaky.rows.map(row => `${row.dataSource}|${row.title}`)).size : null,
           coverage: evo && evo.productConditions && !coverageUnverified ? Math.round((evo.automatedConditions / evo.productConditions) * 10000) / 100 : -1,
         };
       });
