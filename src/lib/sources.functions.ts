@@ -7,7 +7,7 @@ import { CONTRACT_COVERAGE_FILE, countRecords, decodeGithubContent, EVOLUTION_FI
 
 export type SourceKind = "executions" | "evolution";
 export interface SourceStatus {
-  mode: "github" | "unavailable" | "error";
+  mode: "github" | "mongodb" | "unavailable" | "error";
   url: string | null;
   message?: string;
   records?: number;
@@ -123,6 +123,41 @@ export interface ProjectData {
   refreshError?: string;
 }
 
+/** Execution reports received directly from GitHub Actions, enriched with saved legacy data. */
+interface CiReport {
+  testLayer: string;
+  generatedAt: string;
+  run: { id: string; attempt: number; event: string; origin: string; actor: string; url: string };
+  testResults: Record<string, unknown>[];
+}
+
+function withCiReports(dataset: ProjectData, reports: CiReport[]): ProjectData {
+  if (!reports.length) return dataset;
+  const executions = new Map(dataset.executions.map(e => [`${e.product}:${e.id}:${e.runAttempt}`, e]));
+  const sources = { ...dataset.sources };
+  const special = { ...dataset.special };
+  for (const product of ["api", "ui"] as const) {
+    const layer = reports.filter(report => report.testLayer.toLowerCase().split("/")[0] === product);
+    if (!layer.length) continue;
+    const dataSource = `${dataset.project.name} · ${product.toUpperCase()}`;
+    const ingested = normalizeExecutions(layer, product);
+    for (const item of ingested) {
+      executions.set(`${product}:${item.id}:${item.runAttempt}`, { ...item, dataSource, triggerId: `${dataset.project.id}-${item.triggerId}` });
+    }
+    const dated = normalizeDatedFailures({ results: layer.flatMap(report => report.testResults.map(test => ({
+      ...test, generatedAt: report.generatedAt, runId: report.run.id, runAttempt: report.run.attempt,
+      event: report.run.event, origin: report.run.origin, actor: report.run.actor, runUrl: report.run.url,
+    }))) });
+    const existing = special[product].testHistory?.data;
+    const directRuns = new Set(layer.filter(entry => entry.run.attempt === 1).map(entry => entry.run.id));
+    dated.tests = [...(existing?.tests ?? []).filter(test => !directRuns.has(test.runId)), ...dated.tests];
+    dated.failures = [...(existing?.failures ?? []).filter(test => !directRuns.has(test.runId)), ...dated.failures];
+    sources[product] = { ...sources[product], executions: { mode: "mongodb", url: null, records: ingested.length } };
+    special[product] = { ...special[product], testHistory: { status: { mode: "mongodb", url: null, records: dated.tests.length }, file: "Execuções no MongoDB", data: dated } };
+  }
+  return { ...dataset, executions: [...executions.values()], sources, special };
+}
+
 /** Projeto sem nenhuma captura salva: aparece vazio com o aviso, sem derrubar os demais nem inventar dados. */
 export function notSynced(p: { id: string; name: string; slug: string }, message: string): ProjectData {
   const none = { mode: "unavailable", url: null, message } as SourceStatus;
@@ -157,15 +192,24 @@ export const loadDashboardData = createServerFn({ method: "POST" })
       const sourceKey = JSON.stringify(["treatments-v1", p.api_repo_owner, p.api_repo_name, p.api_branch, p.ui_repo_owner, p.ui_repo_name, p.ui_branch, p.api_executions_url, p.api_evolution_url, p.ui_executions_url, p.ui_evolution_url]);
       const fingerprint = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sourceKey)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
       const snapshotUrl = `${backendUrl}/api/v1/metric-snapshots/${encodeURIComponent(p.id)}`;
-      const snapshotResponse = await fetch(snapshotUrl, { headers: { cookie: context.backendCookie } });
+      const request = { headers: { cookie: context.backendCookie } };
+      const [snapshotResponse, ciResponse] = await Promise.all([
+        fetch(snapshotUrl, request),
+        fetch(`${backendUrl}/api/v1/projects/${encodeURIComponent(p.id)}/ci-metrics`, request),
+      ]);
+      const reports = ciResponse.ok ? await ciResponse.json() as CiReport[] : [];
+      const withReports = (dataset: ProjectData) => {
+        const result = withCiReports(dataset, reports);
+        return ciResponse.ok || ciResponse.status === 404 ? result : { ...result, refreshError: "Não foi possível consultar as execuções recebidas no MongoDB." };
+      };
       if (!snapshotResponse.ok && snapshotResponse.status !== 404) throw new Error("Não foi possível consultar as métricas no MongoDB.");
       const saved = snapshotResponse.ok ? await snapshotResponse.json() as ProjectData : null;
       const cached = saved?.sourceFingerprint === fingerprint ? { ...saved, project: { id: p.id, name: p.name, slug: p.slug } } : null;
       const fresh = cached && Date.now() - Date.parse(cached.fetchedAt) < TTL;
       if (context.backendRole !== "admin") {
-        return cached ?? notSynced(p, `As métricas de ${p.name} ainda não foram sincronizadas. Peça a um administrador para atualizar os dados.`);
+        return withReports(cached ?? notSynced(p, reports.length ? "" : `As métricas de ${p.name} ainda não foram sincronizadas. Peça a um administrador para atualizar os dados.`));
       }
-      if (cached && !force && (fresh || !sync)) return cached;
+      if (cached && !force && (fresh || !sync)) return withReports(cached);
       const repo = {
         api: p.api_repo_owner && p.api_repo_name ? { owner: p.api_repo_owner, name: p.api_repo_name, branch: p.api_branch } : null,
         ui: p.ui_repo_owner && p.ui_repo_name ? { owner: p.ui_repo_owner, name: p.ui_repo_name, branch: p.ui_branch } : null,
@@ -213,14 +257,14 @@ export const loadDashboardData = createServerFn({ method: "POST" })
       const failed = (["api", "ui"] as const).some(product => sources[product].executions.mode === "error" || sources[product].evolution.mode === "error");
       const dataset: ProjectData = { project: { id: p.id, name: p.name, slug: p.slug }, sources, executions, evolution, special, fetchedAt: new Date().toISOString(), sourceFingerprint: fingerprint };
       if (failed) {
-        if (cached) return { ...cached, refreshError: "Não foi possível atualizar todos os dados no GitHub. Exibindo a última sincronização salva." };
+        if (cached) return withReports({ ...cached, refreshError: "Não foi possível atualizar todos os dados no GitHub. Exibindo a última sincronização salva." });
         // Sem captura salva: devolve o que foi lido (sem gravar) com a fonte em erro, para não derrubar os outros projetos.
-        return { ...dataset, refreshError: `Não foi possível sincronizar as métricas de ${p.name} no GitHub.` };
+        return withReports({ ...dataset, refreshError: `Não foi possível sincronizar as métricas de ${p.name} no GitHub.` });
       }
       const persisted = await fetch(snapshotUrl, { method: "PUT", headers: { cookie: context.backendCookie, "Content-Type": "application/json" }, body: JSON.stringify(dataset) });
       if (!persisted.ok) throw new Error(`Não foi possível salvar as métricas de ${p.name} no MongoDB.`);
       // O backend grava o JSON como recebeu: reler a captura só repetiria alguns MB de tráfego.
-      return dataset;
+      return withReports(dataset);
     });
   });
 

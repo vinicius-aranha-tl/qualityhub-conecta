@@ -37,8 +37,14 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     options.SlidingExpiration = false;
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; };
     options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; };
+}).AddJwtBearer(ActionMetrics.AuthenticationScheme, options =>
+{
+    options.Authority = "https://token.actions.githubusercontent.com";
+    options.Audience = ActionMetrics.Audience;
+    options.MapInboundClaims = false;
 });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options => options.AddPolicy(ActionMetrics.AuthenticationScheme, policy =>
+    policy.AddAuthenticationSchemes(ActionMetrics.AuthenticationScheme).RequireAuthenticatedUser()));
 builder.Services.AddRateLimiter(options => options.AddFixedWindowLimiter("login", limiter =>
 {
     limiter.PermitLimit = 5;
@@ -135,6 +141,7 @@ api.AddEndpointFilter(async (context, next) =>
     if (!HttpMethods.IsGet(context.HttpContext.Request.Method) && !context.HttpContext.User.IsInRole("admin")) return Results.Forbid();
     return await next(context);
 });
+ActionMetrics.MapEndpoints(app, api);
 api.MapGet("/metric-snapshots/{projectId}", async (string projectId, IMetricSnapshotRepository snapshots, IProjectRepository projects, CancellationToken ct) =>
 {
     if (await projects.GetByIdAsync(projectId, ct) is null) return Results.NotFound();

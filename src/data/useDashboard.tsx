@@ -152,7 +152,7 @@ export function buildSpecial(projects: ProjectData[], now: Date, selectedProduct
 
       if (periodDays !== 30) {
         const executionSource = p.sources?.[product]?.executions;
-        if (executionSource && executionSource.mode !== "github") {
+        if (executionSource && ["unavailable", "error"].includes(executionSource.mode)) {
           for (const entry of [out.flaky, out.failures, out.lifecycle, ...(!dated ? [out.reasons] : [])]) trackSource(entry.used, { product, file: "history.json", fallback: true, reason: "Histórico de execuções indisponível para este período." });
           continue;
         }

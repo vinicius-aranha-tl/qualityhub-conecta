@@ -100,7 +100,7 @@ function readTest(t: unknown, where: string): TestResult {
 /** Per-test list when published; otherwise rebuilt from the summary counts (tests.passed/failed/flaky). */
 function readResults(item: Obj, i: number): TestResult[] {
   const executedResults = (list: unknown[], where: string) => list.flatMap((test, j) => {
-    if (isObj(test) && ["skipped", "pending"].includes(String(pick(test, ["status", "outcome", "result"]) ?? "").toLowerCase())) return [];
+    if (isObj(test) && ["skipped", "pending", "interrupted"].includes(String(pick(test, ["status", "outcome", "result"]) ?? "").toLowerCase())) return [];
     return [readTest(test, `${where}[${j}]`)];
   });
   for (const key of ["results", "testResults"]) {
