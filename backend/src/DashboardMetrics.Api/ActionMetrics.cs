@@ -30,13 +30,15 @@ internal static class ActionMetrics
         var layer = match.Groups[1].Value.ToLowerInvariant();
         var slug = match.Groups[2].Value.ToLowerInvariant();
         var workflow = $"{repository}/.github/workflows/ci-{layer}-test-{slug}.yml@refs/heads/main";
-        if (caller.FindFirstValue("event_name") != "schedule" || caller.FindFirstValue("ref") != "refs/heads/main" ||
+        // Rodada agendada da main: agendamento do GitHub (schedule) ou disparo do Jenkins (workflow_dispatch).
+        var eventName = caller.FindFirstValue("event_name") ?? "";
+        if (eventName is not ("schedule" or "workflow_dispatch") || caller.FindFirstValue("ref") != "refs/heads/main" ||
             caller.FindFirstValue("workflow_ref") != workflow) return Results.StatusCode(403);
 
         var runId = caller.FindFirstValue("run_id");
         var attempt = caller.FindFirstValue("run_attempt");
         if (!ulong.TryParse(runId, out _) || !int.TryParse(attempt, out var runAttempt) || runAttempt < 1) return Results.StatusCode(403);
-        if (!ValidReport(input, repository, layer, runId!, runAttempt, out var generatedAt)) return Results.BadRequest(new { message = "Relatório inválido para esta execução." });
+        if (!ValidReport(input, repository, layer, eventName, runId!, runAttempt, out var generatedAt)) return Results.BadRequest(new { message = "Relatório inválido para esta execução." });
         var raw = input.GetRawText();
         if (Encoding.UTF8.GetByteCount(raw) > MaxPayloadBytes) return Results.StatusCode(413);
         var project = (await projects.ListAsync(ct)).Any(p => Repositories(p).Contains(repository.ToLowerInvariant()));
@@ -83,7 +85,7 @@ internal static class ActionMetrics
             yield return $"{project.UiRepoOwner}/{project.UiRepoName}".ToLowerInvariant();
     }
 
-    private static bool ValidReport(JsonElement input, string repository, string layer, string runId, int attempt, out DateTimeOffset date)
+    private static bool ValidReport(JsonElement input, string repository, string layer, string eventName, string runId, int attempt, out DateTimeOffset date)
     {
         date = default;
         return input.ValueKind == JsonValueKind.Object &&
@@ -93,7 +95,7 @@ internal static class ActionMetrics
             input.TryGetProperty("schemaVersion", out var schema) && schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out var version) && version == 1 &&
             DateTimeOffset.TryParse(Text(input, "generatedAt"), out date) && date <= DateTimeOffset.UtcNow.AddMinutes(5) &&
             input.TryGetProperty("run", out var run) && run.ValueKind == JsonValueKind.Object &&
-            Text(run, "id") == runId && Text(run, "branch") == "main" && Text(run, "event") == "schedule" &&
+            Text(run, "id") == runId && Text(run, "branch") == "main" && Text(run, "event") == eventName &&
             run.TryGetProperty("attempt", out var runAttempt) && runAttempt.ValueKind == JsonValueKind.Number && runAttempt.TryGetInt32(out var value) && value == attempt &&
             input.TryGetProperty("tests", out var tests) && tests.ValueKind == JsonValueKind.Object &&
             new[] { "total", "passed", "failed", "flaky", "errors", "skipped", "pending" }.All(key =>
